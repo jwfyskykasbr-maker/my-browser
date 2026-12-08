@@ -1,0 +1,141 @@
+name: Build browser APK
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Write project
+        run: |
+          mkdir -p app/src/main/java/com/mybrowser
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+              namespace 'com.mybrowser'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.mybrowser'
+                  minSdk 24
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <application android:label="متصفحي"
+                  android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+                  <activity android:name=".MainActivity" android:exported="true"
+                      android:configChanges="orientation|screenSize|keyboardHidden">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/com/mybrowser/MainActivity.java <<'EOF'
+          package com.mybrowser;
+
+          import android.app.Activity;
+          import android.graphics.Bitmap;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.view.inputmethod.EditorInfo;
+          import android.webkit.*;
+          import android.widget.*;
+
+          public class MainActivity extends Activity {
+              private static final String HOME = "https://duckduckgo.com";
+              private WebView web;
+              private EditText address;
+
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  LinearLayout bar = new LinearLayout(this);
+
+                  address = new EditText(this);
+                  address.setSingleLine(true);
+                  address.setHint("ابحث أو اكتب عنوانا");
+                  address.setSelectAllOnFocus(true);
+                  address.setImeOptions(EditorInfo.IME_ACTION_GO);
+                  address.setOnEditorActionListener((v, id, e) -> { open(); return true; });
+
+                  web = new WebView(this);
+                  web.getSettings().setJavaScriptEnabled(true);
+                  web.getSettings().setDomStorageEnabled(true);
+                  web.setWebViewClient(new WebViewClient() {
+                      @Override
+                      public void onPageStarted(WebView v, String url, Bitmap icon) {
+                          address.setText(url);
+                      }
+                      @Override
+                      public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
+                          String s = r.getUrl().getScheme();
+                          return !"http".equals(s) && !"https".equals(s);
+                      }
+                  });
+
+                  addButton(bar, "◀", () -> { if (web.canGoBack()) web.goBack(); });
+                  bar.addView(address, new LinearLayout.LayoutParams(0, -2, 1));
+                  addButton(bar, "⟳", () -> web.reload());
+                  addButton(bar, "⌂", () -> web.loadUrl(HOME));
+
+                  root.addView(bar);
+                  root.addView(web, new LinearLayout.LayoutParams(-1, 0, 1));
+                  setContentView(root);
+                  web.loadUrl(HOME);
+              }
+
+              private void addButton(LinearLayout bar, String label, Runnable action) {
+                  Button b = new Button(this);
+                  b.setText(label);
+                  b.setMinWidth(0);
+                  b.setMinimumWidth(0);
+                  b.setOnClickListener(v -> action.run());
+                  bar.addView(b, new LinearLayout.LayoutParams(130, -2));
+              }
+
+              private void open() {
+                  String t = address.getText().toString().trim();
+                  if (!t.startsWith("http://") && !t.startsWith("https://")) {
+                      t = (t.contains(".") && !t.contains(" "))
+                          ? "https://" + t : HOME + "/?q=" + Uri.encode(t);
+                  }
+                  web.loadUrl(t);
+                  web.requestFocus();
+              }
+
+              @Override
+              public void onBackPressed() {
+                  if (web.canGoBack()) web.goBack(); else super.onBackPressed();
+              }
+          }
+          EOF
+      - name: Build
+        run: gradle :app:assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: my-browser
+          path: app/build/outputs/apk/debug/app-debug.apk
+          
