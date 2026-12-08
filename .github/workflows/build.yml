@@ -49,7 +49,7 @@ jobs:
           .sites a{padding:18px;border-radius:16px;background:#1e2b4a;border:1px solid #30466e;color:#e8fbff;text-decoration:none}
           </style></head><body>
           <div class="logo"></div><h1>Berg</h1>
-          <form action="https://duckduckgo.com/"><input name="q" placeholder="ابحث في الإنترنت" required></form>
+          <form action="https://duckduckgo.com/"><input type="hidden" name="k7" value="1b2440"><input type="hidden" name="kj" value="1b2440"><input type="hidden" name="k8" value="e8fbff"><input type="hidden" name="k9" value="5fe0f0"><input type="hidden" name="kx" value="8fb8d8"><input type="hidden" name="k21" value="1e2b4a"><input type="hidden" name="kae" value="d"><input type="hidden" name="kak" value="-1"><input type="hidden" name="kax" value="-1"><input name="q" placeholder="ابحث في الإنترنت" required></form>
           <div class="sites">
           <a href="https://www.google.com">Google</a>
           <a href="https://m.youtube.com">YouTube</a>
@@ -71,8 +71,13 @@ jobs:
                   applicationId 'com.mybrowser'
                   minSdk 24
                   targetSdk 34
-                  versionCode 1
+                  versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1') as Integer)
                   versionName '1.0'
+              }
+              buildTypes {
+                  debug {
+                      debuggable false
+                  }
               }
           }
           EOF
@@ -91,6 +96,172 @@ jobs:
               </application>
           </manifest>
           EOF
+          cat > app/src/main/java/com/mybrowser/Assistant.java <<'EOF'
+          package com.mybrowser;
+
+          import android.app.AlertDialog;
+          import android.content.SharedPreferences;
+          import android.net.Uri;
+          import android.widget.*;
+
+          class Assistant {
+              // name, keywords, url, description
+              private static final String[][] SITES = {
+                  {"Google", "google جوجل قوقل", "https://www.google.com", "محرك بحث"},
+                  {"YouTube", "youtube يوتيوب", "https://m.youtube.com", "مشاهدة الفيديوهات"},
+                  {"ويكيبيديا", "wikipedia ويكيبيديا", "https://ar.wikipedia.org", "موسوعة حرة"},
+                  {"Facebook", "facebook فيسبوك", "https://m.facebook.com", "شبكة اجتماعية"},
+                  {"GitHub", "github جيتهاب", "https://github.com", "استضافة المشاريع البرمجية"},
+                  {"Claude", "claude كلاود", "https://claude.ai", "مساعد ذكاء اصطناعي من Anthropic"},
+                  {"F-Droid", "f-droid fdroid", "https://f-droid.org", "متجر تطبيقات أندرويد مفتوحة المصدر"},
+                  {"VLC", "vlc", "https://www.videolan.org", "مشغل فيديو وصوت مجاني"},
+                  {"Signal", "signal سيجنال", "https://signal.org", "تطبيق مراسلة مشفر"},
+                  {"Tor Browser", "tor تور", "https://www.torproject.org", "متصفح لإخفاء الهوية"}};
+
+              private final MainActivity app;
+              private final SharedPreferences memory;
+              private AlertDialog dialog;
+              private TextView chat;
+
+              Assistant(MainActivity app) {
+                  this.app = app;
+                  memory = app.getSharedPreferences("assistant", 0);
+              }
+
+              void show() {
+                  LinearLayout box = new LinearLayout(app);
+                  box.setOrientation(LinearLayout.VERTICAL);
+                  box.setPadding(32, 16, 32, 16);
+                  chat = new TextView(app);
+                  chat.setTextSize(16);
+                  ScrollView scroll = new ScrollView(app);
+                  scroll.addView(chat);
+                  EditText input = new EditText(app);
+                  input.setHint("اكتب هنا... (مساعدة)");
+                  Button send = new Button(app);
+                  send.setText("إرسال");
+                  send.setOnClickListener(v -> {
+                      String text = input.getText().toString().trim();
+                      if (text.isEmpty()) return;
+                      input.setText("");
+                      chat.append("\nأنت: " + text + "\n");
+                      chat.append("Berg: " + answer(text) + "\n");
+                      scroll.post(() -> scroll.fullScroll(ScrollView.FOCUS_DOWN));
+                  });
+                  box.addView(scroll, new LinearLayout.LayoutParams(-1,
+                      app.getResources().getDisplayMetrics().heightPixels / 3));
+                  box.addView(input);
+                  box.addView(send);
+                  chat.setText("Berg: مرحبا! أنا مساعدك. اكتب \"مساعدة\" لترى ما أستطيع.\n");
+                  dialog = new AlertDialog.Builder(app).setTitle("🤖 مساعد Berg").setView(box).show();
+              }
+
+              private static String norm(String s) {
+                  return s.toLowerCase().replace('أ', 'ا').replace('إ', 'ا').replace('آ', 'ا')
+                      .replace('ة', 'ه').replace('ى', 'ي').replace("؟", "").trim();
+              }
+
+              private String go(String url) {
+                  app.web.loadUrl(url);
+                  dialog.dismiss();
+                  return "حاضر";
+              }
+
+              private String[] find(String text) {
+                  for (String[] s : SITES)
+                      for (String key : s[1].split(" "))
+                          if ((" " + text + " ").contains(" " + norm(key) + " ")) return s;
+                  return null;
+              }
+
+              private String wiki(String q) {
+                  new Thread(() -> {
+                      String result;
+                      try {
+                          java.net.URLConnection c = new java.net.URL(
+                              "https://ar.wikipedia.org/w/api.php?action=query&format=json&generator=search"
+                              + "&gsrlimit=1&prop=extracts&exintro=1&explaintext=1&exsentences=3&gsrsearch="
+                              + Uri.encode(q)).openConnection();
+                          c.setRequestProperty("User-Agent", "BergBrowser/1.0");
+                          c.setConnectTimeout(8000);
+                          c.setReadTimeout(8000);
+                          java.util.Scanner in = new java.util.Scanner(c.getInputStream(), "UTF-8");
+                          org.json.JSONObject pages = new org.json.JSONObject(in.useDelimiter("\\A").next())
+                              .getJSONObject("query").getJSONObject("pages");
+                          in.close();
+                          org.json.JSONObject page = pages.getJSONObject(pages.keys().next());
+                          result = page.getString("title") + " (ويكيبيديا):\n" + page.getString("extract");
+                      } catch (Exception e) {
+                          result = "لم أجد ملخصا. اكتب: ابحث عن " + q;
+                      }
+                      String text = result;
+                      app.runOnUiThread(() -> chat.append("Berg: " + text + "\n"));
+                  }).start();
+                  return "لحظة، أبحث في ويكيبيديا...";
+              }
+
+              private String answer(String raw) {
+                  String t = norm(raw);
+                  // teaching: تعلم question = answer
+                  if (t.startsWith("تعلم ") && raw.contains("=")) {
+                      String[] p = raw.substring(5).split("=", 2);
+                      if (p[0].trim().isEmpty() || p[1].trim().isEmpty()) return "اكتب السؤال والجواب";
+                      memory.edit().putString(norm(p[0]), p[1].trim()).apply();
+                      return "حفظتها، شكرا لتعليمي!";
+                  }
+                  String learned = memory.getString(t, null);
+                  if (learned != null) return learned;
+
+                  if (t.startsWith("ابحث ")) {
+                      String q = raw.substring(5).trim();
+                      if (norm(q).startsWith("عن ")) q = q.substring(3).trim();
+                      return go(MainActivity.SEARCH + Uri.encode(q));
+                  }
+                  if (t.contains("مفتوح المصدر")) {
+                      String q = t.replace("مفتوح المصدر", "").replace("برنامج", "").replace("تطبيق", "").trim();
+                      return go("https://search.f-droid.org/?q=" + Uri.encode(q));
+                  }
+                  if (t.startsWith("برنامج ") || t.startsWith("تطبيق "))
+                      return go("https://play.google.com/store/search?c=apps&q="
+                          + Uri.encode(raw.substring(raw.indexOf(' ') + 1)));
+                  String[] site = find(t);
+                  if (t.startsWith("افتح ") && site != null) return go(site[2]);
+                  if (site != null) return site[0] + ": " + site[3] + "\n" + site[2]
+                      + "\nاكتب \"افتح " + site[1].split(" ")[0] + "\"";
+                  if (t.contains("مواقع") || t.contains("برامج") || t.contains("تطبيقات")) {
+                      StringBuilder list = new StringBuilder("ما أعرفه:");
+                      for (String[] s : SITES) list.append("\n• ").append(s[0]).append(": ").append(s[3]);
+                      return list.toString();
+                  }
+                  if ((t.startsWith("من هو ") || t.startsWith("من هي ") || t.startsWith("ما هو ")
+                          || t.startsWith("ما هي ")) && !t.contains("هذا"))
+                      return wiki(raw.substring(6).replace("؟", "").trim());
+                  if (t.contains("امن") || t.contains("الرابط") || t.contains("هذا الموقع")) {
+                      String url = app.web.getUrl();
+                      if (url == null || !url.startsWith("http")) return "افتح موقعا أولا";
+                      return "أنت في: " + Uri.parse(url).getHost()
+                          + (url.startsWith("https") ? "\nالاتصال مشفر" : "\nالاتصال غير مشفر")
+                          + "\nالتشفير لا يعني أن الموقع موثوق. تأكد من اسمه قبل إدخال أي بيانات.";
+                  }
+                  if (t.contains("ترجم")) {
+                      String url = app.web.getUrl();
+                      if (url == null || !url.startsWith("http")) return "افتح صفحة أولا";
+                      return go("https://translate.google.com/translate?sl=auto&tl=ar&u=" + Uri.encode(url));
+                  }
+                  if (t.contains("امسح")) { app.clearData(); return "مسحت بيانات التصفح"; }
+                  if (t.contains("الرئيسيه")) return go(MainActivity.HOME);
+                  if (t.contains("مساعده")) return "ابحث عن ...\nافتح يوتيوب\nما هو Signal\n"
+                      + "البرامج\nهل هذا الرابط آمن\nترجم الصفحة\nامسح البيانات\nالرئيسية\n"
+                      + "تعلم السؤال = الجواب";
+                  if (t.contains("مرحبا") || t.contains("السلام") || t.contains("اهلا"))
+                      return "أهلا بك! كيف أساعدك؟";
+                  if (t.contains("كيف حالك")) return "بخير، شكرا لسؤالك. وأنت؟";
+                  if (t.contains("من انت")) return "أنا مساعد Berg، بوت بسيط يعمل داخل المتصفح.";
+                  if (t.contains("شكرا")) return "على الرحب والسعة";
+                  return go(MainActivity.SEARCH + Uri.encode(raw));
+              }
+          }
+          EOF
           cat > app/src/main/java/com/mybrowser/MainActivity.java <<'EOF'
           package com.mybrowser;
 
@@ -99,6 +270,11 @@ jobs:
           import android.content.SharedPreferences;
           import android.os.Build;
           import android.view.View;
+          import android.view.Gravity;
+          import android.graphics.drawable.Drawable;
+          import android.text.SpannableString;
+          import android.text.style.ForegroundColorSpan;
+          import android.text.style.RelativeSizeSpan;
           import java.io.ByteArrayInputStream;
           import android.graphics.Bitmap;
           import android.net.Uri;
@@ -108,9 +284,10 @@ jobs:
           import android.widget.*;
 
           public class MainActivity extends Activity {
-              private static final String HOME = "file:///android_asset/home.html";
-              private static final String SEARCH = "https://duckduckgo.com/?q=";
-              private WebView web;
+              static final String HOME = "file:///android_asset/home.html";
+              static final String SEARCH = "https://duckduckgo.com/?k7=1b2440&kj=1b2440&k8=e8fbff&k9=5fe0f0&kx=8fb8d8&k21=1e2b4a&kae=d&kak=-1&kax=-1&q=";
+              WebView web;
+              private TextView brand;
               private SharedPreferences prefs;
               private volatile boolean block;
 
@@ -145,7 +322,7 @@ jobs:
                   CookieManager.getInstance().setAcceptThirdPartyCookies(web, !block);
               }
 
-              private void clearData() {
+              void clearData() {
                   CookieManager.getInstance().removeAllCookies(null);
                   WebStorage.getInstance().deleteAllData();
                   web.clearCache(true);
@@ -159,6 +336,7 @@ jobs:
                       "⚙️ تشغيل JavaScript", "🧹 مسح البيانات عند الخروج"};
                   for (int i = 0; i < keys.length; i++)
                       menu.getMenu().add(0, i, i, names[i]).setCheckable(true).setChecked(on(keys[i]));
+                  menu.getMenu().add(0, 14, 0, "🤖 مساعد Berg");
                   menu.getMenu().add(0, 12, 8, "🌐 ترجمة الصفحة إلى العربية");
                   menu.getMenu().add(0, 13, 9, "🖥️ موقع سطح المكتب")
                       .setCheckable(true).setChecked(prefs.getBoolean("desktop", false));
@@ -170,6 +348,8 @@ jobs:
                           prefs.edit().putBoolean(keys[id], !on(keys[id])).apply();
                           apply();
                           web.reload();
+                      } else if (id == 14) {
+                          new Assistant(this).show();
                       } else if (id == 12) {
                           String url = web.getUrl();
                           if (url == null || !url.startsWith("http")) toast("افتح صفحة أولا");
@@ -179,142 +359,4 @@ jobs:
                           prefs.edit().putBoolean("desktop", !prefs.getBoolean("desktop", false)).apply();
                           apply();
                           web.reload();
-                      } else if (id == 10) {
-                          clearData();
-                          toast("تم مسح البيانات");
-                      } else {
-                          new AlertDialog.Builder(this).setTitle("Berg")
-                              .setMessage("خصوصية أكبر ومخاطر أقل.\nلا يخفي Berg عنوان IP، ولا يحجب كل خطر.")
-                              .setPositiveButton("حسنا", null).show();
-                      }
-                      return true;
-                  });
-                  menu.show();
-              }
-
-              private void toast(String text) {
-                  Toast.makeText(this, text, Toast.LENGTH_SHORT).show();
-              }
-
-              private String secure(String url) {
-                  return on("https") && url.startsWith("http://") ? "https://" + url.substring(7) : url;
-              }
-              private EditText address;
-
-              @Override
-              protected void onCreate(Bundle state) {
-                  super.onCreate(state);
-                  LinearLayout root = new LinearLayout(this);
-                  root.setOrientation(LinearLayout.VERTICAL);
-                  root.setBackgroundColor(0xFF1B2440);
-                  LinearLayout bar = new LinearLayout(this);
-
-                  address = new EditText(this);
-                  address.setSingleLine(true);
-                  address.setHint("ابحث أو اكتب عنوانا");
-                  address.setSelectAllOnFocus(true);
-                  address.setImeOptions(EditorInfo.IME_ACTION_GO);
-                  address.setOnEditorActionListener((v, id, e) -> { open(); return true; });
-
-                  web = new WebView(this);
-                  prefs = getSharedPreferences("berg", MODE_PRIVATE);
-                  WebSettings ws = web.getSettings();
-                  ws.setMediaPlaybackRequiresUserGesture(true);
-                  ws.setGeolocationEnabled(false);
-                  ws.setAllowFileAccess(false);
-                  ws.setAllowContentAccess(false);
-                  if (Build.VERSION.SDK_INT >= 26) ws.setSafeBrowsingEnabled(true);
-                  web.setWebChromeClient(new WebChromeClient() {
-                      @Override
-                      public void onPermissionRequest(PermissionRequest r) { r.deny(); }
-                      @Override
-                      public void onGeolocationPermissionsShowPrompt(String o, GeolocationPermissions.Callback c) {
-                          c.invoke(o, false, false);
-                      }
-                  });
-                  web.setDownloadListener((u, a, d, m, n) -> toast("التنزيل محظور لحمايتك"));
-                  web.getSettings().setDomStorageEnabled(true);
-                  web.setWebViewClient(new WebViewClient() {
-                      @Override
-                      public void onPageStarted(WebView v, String url, Bitmap icon) {
-                          address.setText(url.equals(HOME) ? "" : url);
-                      }
-                      @Override
-                      public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
-                          String url = r.getUrl().toString();
-                          String scheme = r.getUrl().getScheme();
-                          if ("https".equals(scheme)) return false;
-                          if ("http".equals(scheme)) {
-                              if (!on("https")) return false;
-                              v.loadUrl(secure(url));
-                          }
-                          return true;
-                      }
-                      @Override
-                      public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
-                          if (block && isBad(r.getUrl().getHost()))
-                              return new WebResourceResponse("text/plain", "utf-8",
-                                  new ByteArrayInputStream(new byte[0]));
-                          return null;
-                      }
-                      @Override
-                      public void onPageFinished(WebView v, String url) {
-                          if (block) v.evaluateJavascript("(function(){var s=document.createElement('style');"
-                              + "s.textContent='#onetrust-banner-sdk,#CybotCookiebotDialog,.cc-window,"
-                              + ".smartbanner,.adsbygoogle{display:none!important}';"
-                              + "document.head.appendChild(s)})()", null);
-                      }
-                  });
-
-                  addButton(bar, "◀", () -> { if (web.canGoBack()) web.goBack(); });
-                  bar.addView(address, new LinearLayout.LayoutParams(0, -2, 1));
-                  addButton(bar, "⟳", () -> web.reload());
-                  addButton(bar, "⌂", () -> web.loadUrl(HOME));
-                  addButton(bar, "⋮", () -> showMenu(bar));
-
-                  root.addView(bar);
-                  root.addView(web, new LinearLayout.LayoutParams(-1, 0, 1));
-                  setContentView(root);
-                  apply();
-                  if (on("wipe")) clearData();
-                  web.loadUrl(HOME);
-              }
-
-              private void addButton(LinearLayout bar, String label, Runnable action) {
-                  Button b = new Button(this);
-                  b.setText(label);
-                  b.setMinWidth(0);
-                  b.setMinimumWidth(0);
-                  b.setOnClickListener(v -> action.run());
-                  bar.addView(b, new LinearLayout.LayoutParams((int) (42 * getResources().getDisplayMetrics().density), -2));
-              }
-
-              private void open() {
-                  String t = address.getText().toString().trim();
-                  if (!t.startsWith("http://") && !t.startsWith("https://")) {
-                      t = (t.contains(".") && !t.contains(" "))
-                          ? "https://" + t : SEARCH + Uri.encode(t);
-                  }
-                  web.loadUrl(secure(t));
-                  web.requestFocus();
-              }
-
-              @Override
-              protected void onDestroy() {
-                  if (isFinishing() && on("wipe")) clearData();
-                  super.onDestroy();
-              }
-
-              @Override
-              public void onBackPressed() {
-                  if (web.canGoBack()) web.goBack(); else super.onBackPressed();
-              }
-          }
-          EOF
-      - name: Build
-        run: gradle :app:assembleDebug
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Berg
-          path: app/build/outputs/apk/debug/app-debug.apk
-          
+                      } else if (id =
