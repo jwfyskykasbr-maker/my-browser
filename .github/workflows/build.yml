@@ -7,6 +7,7 @@ jobs:
   apk:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -17,6 +18,45 @@ jobs:
       - name: Write project
         run: |
           mkdir -p app/src/main/java/com/mybrowser
+          mkdir -p app/src/main/res/drawable-nodpi app/src/main/res/mipmap-anydpi-v26 app/src/main/res/values
+          IMG=$(ls *.jpg *.jpeg *.png 2>/dev/null | head -n 1)
+          if [ -z "$IMG" ]; then echo "::error::Upload the icon image first"; exit 1; fi
+          cp "$IMG" "app/src/main/res/drawable-nodpi/logo.${IMG##*.}"
+          cat > app/src/main/res/values/colors.xml <<'EOF'
+          <resources><color name="icon_bg">#1B2440</color></resources>
+          EOF
+          cat > app/src/main/res/mipmap-anydpi-v26/ic_app.xml <<'EOF'
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/icon_bg" />
+              <foreground android:drawable="@drawable/logo" />
+          </adaptive-icon>
+          EOF
+          mkdir -p app/src/main/res/mipmap-nodpi
+          cp "$IMG" "app/src/main/res/mipmap-nodpi/ic_app.${IMG##*.}"
+          mkdir -p app/src/main/assets
+          cp "$IMG" app/src/main/assets/logo.jpg
+          cat > app/src/main/assets/home.html <<'EOF'
+          <!doctype html>
+          <html lang="ar" dir="rtl"><head><meta charset="utf-8">
+          <meta name="viewport" content="width=device-width,initial-scale=1">
+          <title>Berg</title>
+          <style>
+          body{margin:0;min-height:100vh;background:linear-gradient(#263556,#0f1528);color:#e8fbff;font-family:sans-serif;text-align:center}
+          .logo{width:130px;height:130px;margin:48px auto 0;border-radius:30px;background:url(logo.jpg) center/138%}
+          h1{margin:14px 0 24px;font-size:42px;letter-spacing:6px;color:#5fe0f0}
+          input{box-sizing:border-box;width:86%;padding:15px 22px;border-radius:30px;border:1px solid #3f5a85;background:#18223d;color:#fff;font-size:17px}
+          .sites{display:grid;grid-template-columns:1fr 1fr;gap:12px;width:86%;margin:28px auto}
+          .sites a{padding:18px;border-radius:16px;background:#1e2b4a;border:1px solid #30466e;color:#e8fbff;text-decoration:none}
+          </style></head><body>
+          <div class="logo"></div><h1>Berg</h1>
+          <form action="https://duckduckgo.com/"><input name="q" placeholder="ابحث في الإنترنت" required></form>
+          <div class="sites">
+          <a href="https://www.google.com">Google</a>
+          <a href="https://m.youtube.com">YouTube</a>
+          <a href="https://ar.wikipedia.org">ويكيبيديا</a>
+          <a href="https://m.facebook.com">Facebook</a>
+          </div></body></html>
+          EOF
           cat > settings.gradle <<'EOF'
           pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
           dependencyResolutionManagement { repositories { google(); mavenCentral() } }
@@ -39,8 +79,8 @@ jobs:
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="android.permission.INTERNET" />
-              <application android:label="متصفحي"
-                  android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+              <application android:usesCleartextTraffic="true" android:allowBackup="false" android:label="Berg" android:icon="@mipmap/ic_app"
+                  android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
                   <activity android:name=".MainActivity" android:exported="true"
                       android:configChanges="orientation|screenSize|keyboardHidden">
                       <intent-filter>
@@ -55,6 +95,11 @@ jobs:
           package com.mybrowser;
 
           import android.app.Activity;
+          import android.app.AlertDialog;
+          import android.content.SharedPreferences;
+          import android.os.Build;
+          import android.view.View;
+          import java.io.ByteArrayInputStream;
           import android.graphics.Bitmap;
           import android.net.Uri;
           import android.os.Bundle;
@@ -63,8 +108,97 @@ jobs:
           import android.widget.*;
 
           public class MainActivity extends Activity {
-              private static final String HOME = "https://duckduckgo.com";
+              private static final String HOME = "file:///android_asset/home.html";
+              private static final String SEARCH = "https://duckduckgo.com/?q=";
               private WebView web;
+              private SharedPreferences prefs;
+              private volatile boolean block;
+
+              private static final String[] BAD = {
+                  "doubleclick.net", "googlesyndication.com", "googleadservices.com",
+                  "google-analytics.com", "googletagmanager.com", "adservice.google.com",
+                  "connect.facebook.net", "adnxs.com", "criteo.com", "criteo.net",
+                  "taboola.com", "outbrain.com", "scorecardresearch.com", "hotjar.com",
+                  "amazon-adsystem.com", "popads.net", "popcash.net", "propellerads.com",
+                  "adsterra.com", "mgid.com", "rubiconproject.com", "pubmatic.com",
+                  "openx.net", "quantserve.com", "appsflyer.com", "clarity.ms"};
+
+              private static boolean isBad(String host) {
+                  if (host == null) return false;
+                  for (String d : BAD)
+                      if (host.equals(d) || host.endsWith("." + d)) return true;
+                  return false;
+              }
+
+              private boolean on(String key) { return prefs.getBoolean(key, true); }
+
+              private void apply() {
+                  block = on("block");
+                  boolean desk = prefs.getBoolean("desktop", false);
+                  web.getSettings().setUserAgentString(desk ? "Mozilla/5.0 (X11; Linux x86_64) "
+                      + "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36" : null);
+                  web.getSettings().setUseWideViewPort(true);
+                  web.getSettings().setLoadWithOverviewMode(desk);
+                  web.getSettings().setBuiltInZoomControls(true);
+                  web.getSettings().setDisplayZoomControls(false);
+                  web.getSettings().setJavaScriptEnabled(on("js"));
+                  CookieManager.getInstance().setAcceptThirdPartyCookies(web, !block);
+              }
+
+              private void clearData() {
+                  CookieManager.getInstance().removeAllCookies(null);
+                  WebStorage.getInstance().deleteAllData();
+                  web.clearCache(true);
+                  web.clearHistory();
+              }
+
+              private void showMenu(View anchor) {
+                  PopupMenu menu = new PopupMenu(this, anchor);
+                  String[] keys = {"block", "https", "js", "wipe"};
+                  String[] names = {"🛡️ حجب الإعلانات والمتتبعين", "🔒 HTTPS فقط",
+                      "⚙️ تشغيل JavaScript", "🧹 مسح البيانات عند الخروج"};
+                  for (int i = 0; i < keys.length; i++)
+                      menu.getMenu().add(0, i, i, names[i]).setCheckable(true).setChecked(on(keys[i]));
+                  menu.getMenu().add(0, 12, 8, "🌐 ترجمة الصفحة إلى العربية");
+                  menu.getMenu().add(0, 13, 9, "🖥️ موقع سطح المكتب")
+                      .setCheckable(true).setChecked(prefs.getBoolean("desktop", false));
+                  menu.getMenu().add(0, 10, 10, "🗑️ مسح البيانات الآن");
+                  menu.getMenu().add(0, 11, 11, "ℹ️ حول Berg");
+                  menu.setOnMenuItemClickListener(item -> {
+                      int id = item.getItemId();
+                      if (id < keys.length) {
+                          prefs.edit().putBoolean(keys[id], !on(keys[id])).apply();
+                          apply();
+                          web.reload();
+                      } else if (id == 12) {
+                          String url = web.getUrl();
+                          if (url == null || !url.startsWith("http")) toast("افتح صفحة أولا");
+                          else web.loadUrl("https://translate.google.com/translate?sl=auto&tl=ar&u="
+                              + Uri.encode(url));
+                      } else if (id == 13) {
+                          prefs.edit().putBoolean("desktop", !prefs.getBoolean("desktop", false)).apply();
+                          apply();
+                          web.reload();
+                      } else if (id == 10) {
+                          clearData();
+                          toast("تم مسح البيانات");
+                      } else {
+                          new AlertDialog.Builder(this).setTitle("Berg")
+                              .setMessage("خصوصية أكبر ومخاطر أقل.\nلا يخفي Berg عنوان IP، ولا يحجب كل خطر.")
+                              .setPositiveButton("حسنا", null).show();
+                      }
+                      return true;
+                  });
+                  menu.show();
+              }
+
+              private void toast(String text) {
+                  Toast.makeText(this, text, Toast.LENGTH_SHORT).show();
+              }
+
+              private String secure(String url) {
+                  return on("https") && url.startsWith("http://") ? "https://" + url.substring(7) : url;
+              }
               private EditText address;
 
               @Override
@@ -72,6 +206,7 @@ jobs:
                   super.onCreate(state);
                   LinearLayout root = new LinearLayout(this);
                   root.setOrientation(LinearLayout.VERTICAL);
+                  root.setBackgroundColor(0xFF1B2440);
                   LinearLayout bar = new LinearLayout(this);
 
                   address = new EditText(this);
@@ -82,17 +217,52 @@ jobs:
                   address.setOnEditorActionListener((v, id, e) -> { open(); return true; });
 
                   web = new WebView(this);
-                  web.getSettings().setJavaScriptEnabled(true);
+                  prefs = getSharedPreferences("berg", MODE_PRIVATE);
+                  WebSettings ws = web.getSettings();
+                  ws.setMediaPlaybackRequiresUserGesture(true);
+                  ws.setGeolocationEnabled(false);
+                  ws.setAllowFileAccess(false);
+                  ws.setAllowContentAccess(false);
+                  if (Build.VERSION.SDK_INT >= 26) ws.setSafeBrowsingEnabled(true);
+                  web.setWebChromeClient(new WebChromeClient() {
+                      @Override
+                      public void onPermissionRequest(PermissionRequest r) { r.deny(); }
+                      @Override
+                      public void onGeolocationPermissionsShowPrompt(String o, GeolocationPermissions.Callback c) {
+                          c.invoke(o, false, false);
+                      }
+                  });
+                  web.setDownloadListener((u, a, d, m, n) -> toast("التنزيل محظور لحمايتك"));
                   web.getSettings().setDomStorageEnabled(true);
                   web.setWebViewClient(new WebViewClient() {
                       @Override
                       public void onPageStarted(WebView v, String url, Bitmap icon) {
-                          address.setText(url);
+                          address.setText(url.equals(HOME) ? "" : url);
                       }
                       @Override
                       public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
-                          String s = r.getUrl().getScheme();
-                          return !"http".equals(s) && !"https".equals(s);
+                          String url = r.getUrl().toString();
+                          String scheme = r.getUrl().getScheme();
+                          if ("https".equals(scheme)) return false;
+                          if ("http".equals(scheme)) {
+                              if (!on("https")) return false;
+                              v.loadUrl(secure(url));
+                          }
+                          return true;
+                      }
+                      @Override
+                      public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
+                          if (block && isBad(r.getUrl().getHost()))
+                              return new WebResourceResponse("text/plain", "utf-8",
+                                  new ByteArrayInputStream(new byte[0]));
+                          return null;
+                      }
+                      @Override
+                      public void onPageFinished(WebView v, String url) {
+                          if (block) v.evaluateJavascript("(function(){var s=document.createElement('style');"
+                              + "s.textContent='#onetrust-banner-sdk,#CybotCookiebotDialog,.cc-window,"
+                              + ".smartbanner,.adsbygoogle{display:none!important}';"
+                              + "document.head.appendChild(s)})()", null);
                       }
                   });
 
@@ -100,10 +270,13 @@ jobs:
                   bar.addView(address, new LinearLayout.LayoutParams(0, -2, 1));
                   addButton(bar, "⟳", () -> web.reload());
                   addButton(bar, "⌂", () -> web.loadUrl(HOME));
+                  addButton(bar, "⋮", () -> showMenu(bar));
 
                   root.addView(bar);
                   root.addView(web, new LinearLayout.LayoutParams(-1, 0, 1));
                   setContentView(root);
+                  apply();
+                  if (on("wipe")) clearData();
                   web.loadUrl(HOME);
               }
 
@@ -113,17 +286,23 @@ jobs:
                   b.setMinWidth(0);
                   b.setMinimumWidth(0);
                   b.setOnClickListener(v -> action.run());
-                  bar.addView(b, new LinearLayout.LayoutParams(130, -2));
+                  bar.addView(b, new LinearLayout.LayoutParams((int) (42 * getResources().getDisplayMetrics().density), -2));
               }
 
               private void open() {
                   String t = address.getText().toString().trim();
                   if (!t.startsWith("http://") && !t.startsWith("https://")) {
                       t = (t.contains(".") && !t.contains(" "))
-                          ? "https://" + t : HOME + "/?q=" + Uri.encode(t);
+                          ? "https://" + t : SEARCH + Uri.encode(t);
                   }
-                  web.loadUrl(t);
+                  web.loadUrl(secure(t));
                   web.requestFocus();
+              }
+
+              @Override
+              protected void onDestroy() {
+                  if (isFinishing() && on("wipe")) clearData();
+                  super.onDestroy();
               }
 
               @Override
@@ -136,6 +315,6 @@ jobs:
         run: gradle :app:assembleDebug
       - uses: actions/upload-artifact@v4
         with:
-          name: my-browser
+          name: Berg
           path: app/build/outputs/apk/debug/app-debug.apk
           
